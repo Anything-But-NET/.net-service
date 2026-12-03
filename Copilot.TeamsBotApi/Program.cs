@@ -37,13 +37,12 @@ builder.Services.AddLocalization();
 
 builder.Services.Configure<MassTransitHostOptions>(options =>
 {
-    options.WaitUntilStarted = true;
-    options.StartTimeout = TimeSpan.FromSeconds(30);
+    options.WaitUntilStarted = false;
+    options.StartTimeout = TimeSpan.FromSeconds(60);
 });
 
 builder.Services.AddMassTransit(x =>
 {
-    x.AddConsumer<EscalationStatusChangedConsumer>();
     x.UsingInMemory((context, cfg) => cfg.ConfigureEndpoints(context));
 
     x.AddRider(rider =>
