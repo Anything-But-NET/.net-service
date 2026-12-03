@@ -2,9 +2,9 @@ name: Run Tests
 
 on:
   push:
-    branches: [ "main", "test/SCRUM-98-*" ]
+    branches: [ "main" ]
   pull_request:
-    branches: [ "main", "SCRUM-36-request-user-confirmation-before-creating-an-expert-ticket" ]
+    branches: [ "main" ]
 
 jobs:
   test:
@@ -32,6 +32,9 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: dotnet-test-results
-        path: '**/TestResults/*.trx'
-        if-no-files-found: warn
+        path: |
+          ${{ github.workspace }}/Copilot.TeamsBotApi.Tests/TestResults/*.trx
+          ${{ github.workspace }}/Copilot.IngestionWorker.Tests/TestResults/*.trx
+        include-hidden-files: true
+        if-no-files-found: error
         retention-days: 14
