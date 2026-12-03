@@ -269,33 +269,6 @@ namespace Copilot.TeamsBotApi.Helpers
                         text = sb.ToString().TrimEnd()
                     }
                 });
-
-                var metaParts = new List<string>
-                {
-                    $"ID `{ShortId(item.Id)}`",
-                    $"Query `{SanitizeSlackText(item.QueryId)}`"
-                };
-                if (!string.IsNullOrWhiteSpace(item.ResolvedAt))
-                {
-                    metaParts.Add($"Resolved `{FormatTimestampForDisplay(item.ResolvedAt)}`");
-                }
-                else if (!string.IsNullOrWhiteSpace(item.UpdatedAt))
-                {
-                    metaParts.Add($"Updated `{FormatTimestampForDisplay(item.UpdatedAt)}`");
-                }
-
-                blocks.Add(new
-                {
-                    type = "context",
-                    elements = new object[]
-                    {
-                        new
-                        {
-                            type = "mrkdwn",
-                            text = string.Join("   ·   ", metaParts)
-                        }
-                    }
-                });
                 blocks.Add(new { type = "divider" });
             }
 
