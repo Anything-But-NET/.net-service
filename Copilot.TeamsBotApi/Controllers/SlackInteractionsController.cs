@@ -78,6 +78,10 @@ public class SlackInteractionsController : ControllerBase
             var firstAction = actionsProp[0];
             var actionId = firstAction.TryGetProperty("action_id", out var actionIdProp) ? actionIdProp.GetString() : null;
             var actionValue = firstAction.TryGetProperty("value", out var valueProp) ? valueProp.GetString() : null;
+            var selectedOptionValue = firstAction.TryGetProperty("selected_option", out var selectedOpt) &&
+                                      selectedOpt.TryGetProperty("value", out var selectedValProp)
+                ? selectedValProp.GetString()
+                : null;
 
             var userId = root.TryGetProperty("user", out var userProp) && userProp.TryGetProperty("id", out var userIdProp)
                 ? userIdProp.GetString()
@@ -85,15 +89,18 @@ public class SlackInteractionsController : ControllerBase
 
             if (actionId == SlackMessageFormatter.AppHomeRefreshActionId ||
                 actionId == SlackMessageFormatter.AppHomePrevPageActionId ||
-                actionId == SlackMessageFormatter.AppHomeNextPageActionId)
+                actionId == SlackMessageFormatter.AppHomeNextPageActionId ||
+                actionId == SlackMessageFormatter.AppHomeStatusFilterActionId ||
+                actionId == SlackMessageFormatter.AppHomePageSizeActionId)
             {
                 if (string.IsNullOrWhiteSpace(userId))
                 {
                     return BadRequest(new { error = "Missing required user field." });
                 }
 
-                var targetPage = int.TryParse(actionValue, out var parsedPage) ? Math.Max(0, parsedPage) : 0;
-                _ = _appHomeService.PublishHomeTabAsync(userId, targetPage);
+                var rawState = selectedOptionValue ?? actionValue;
+                var (targetPage, targetSize, targetStatus) = SlackMessageFormatter.DecodeHomeState(rawState);
+                _ = _appHomeService.PublishHomeTabAsync(userId, targetPage, targetSize, targetStatus);
                 return Ok();
             }
 

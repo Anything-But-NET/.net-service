@@ -9,7 +9,12 @@ namespace Copilot.TeamsBotApi.Services;
 
 public interface ISlackAppHomeService
 {
-    Task PublishHomeTabAsync(string userId, int page = 0, int size = 20, CancellationToken cancellationToken = default);
+    Task PublishHomeTabAsync(
+        string userId,
+        int page = 0,
+        int size = 5,
+        string? status = null,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed class SlackAppHomeService : ISlackAppHomeService
@@ -39,7 +44,8 @@ public sealed class SlackAppHomeService : ISlackAppHomeService
     public async Task PublishHomeTabAsync(
         string userId,
         int page = 0,
-        int size = 20,
+        int size = 5,
+        string? status = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(userId))
@@ -49,11 +55,12 @@ public sealed class SlackAppHomeService : ISlackAppHomeService
 
         var safePage = Math.Max(0, page);
         var safeSize = Math.Clamp(size, 1, 100);
+        var normalizedStatus = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
 
-        var title = GetLocalized("AppHomeTitle", "Your Escalations");
-        var subtitle = GetLocalized("AppHomeSubtitle", "Track questions you sent for expert review.");
+        var title = GetLocalized("AppHomeTitle", "Escalation Ledger");
+        var subtitle = GetLocalized("AppHomeSubtitle", "Traceable record of questions routed to human review.");
         var refreshText = GetLocalized("AppHomeRefreshButton", "Refresh");
-        var emptyText = GetLocalized("AppHomeEmpty", "You have no escalations yet.");
+        var emptyText = GetLocalized("AppHomeEmpty", "No escalations match the current filter.");
 
         try
         {
@@ -66,13 +73,19 @@ public sealed class SlackAppHomeService : ISlackAppHomeService
                     refreshText,
                     emptyText,
                     null,
-                    GetLocalized("EmailNotFound", "Could not identify your email in the system."));
+                    GetLocalized("EmailNotFound", "Could not identify your email in the system."),
+                    normalizedStatus,
+                    safeSize);
                 await _slackApiClient.PublishHomeViewAsync(userId, emailErrorView);
                 return;
             }
 
             var baseEscalationUrl = SlackInteractionsController.ResolveEscalationApiUrl(_configuration);
             var requestUrl = $"{baseEscalationUrl}?requester_email={Uri.EscapeDataString(email)}&page={safePage}&size={safeSize}";
+            if (normalizedStatus is not null)
+            {
+                requestUrl += $"&status={Uri.EscapeDataString(normalizedStatus)}";
+            }
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(GetBackendTimeoutSeconds()));
@@ -92,7 +105,9 @@ public sealed class SlackAppHomeService : ISlackAppHomeService
                     refreshText,
                     emptyText,
                     null,
-                    GetLocalized("AppHomeLoadFailed", "Unable to load your escalations right now. Please try refreshing."));
+                    GetLocalized("AppHomeLoadFailed", "Core ledger unavailable. Retry via Refresh."),
+                    normalizedStatus,
+                    safeSize);
                 await _slackApiClient.PublishHomeViewAsync(userId, errorView);
                 return;
             }
@@ -103,7 +118,10 @@ public sealed class SlackAppHomeService : ISlackAppHomeService
                 subtitle,
                 refreshText,
                 emptyText,
-                pageData);
+                pageData,
+                null,
+                normalizedStatus,
+                safeSize);
 
             await _slackApiClient.PublishHomeViewAsync(userId, view);
         }
@@ -116,7 +134,9 @@ public sealed class SlackAppHomeService : ISlackAppHomeService
                 refreshText,
                 emptyText,
                 null,
-                GetLocalized("AppHomeLoadFailed", "Unable to load your escalations right now. Please try refreshing."));
+                GetLocalized("AppHomeLoadFailed", "Core ledger unavailable. Retry via Refresh."),
+                normalizedStatus,
+                safeSize);
             await _slackApiClient.PublishHomeViewAsync(userId, errorView);
         }
     }

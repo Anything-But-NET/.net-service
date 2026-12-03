@@ -105,17 +105,31 @@ namespace Copilot.TeamsBotApi.Helpers
         public const string AppHomeRefreshActionId = "app_home_refresh";
         public const string AppHomePrevPageActionId = "app_home_prev_page";
         public const string AppHomeNextPageActionId = "app_home_next_page";
+        public const string AppHomeStatusFilterActionId = "app_home_status_filter";
+        public const string AppHomePageSizeActionId = "app_home_page_size";
+
+        private static readonly (string? Value, string Label)[] StatusFilterOptions =
+        [
+            (null, "All statuses"),
+            ("PENDING", "Pending"),
+            ("IN_PROGRESS", "In progress"),
+            ("RESOLVED", "Resolved"),
+            ("CLOSED", "Closed"),
+            ("CANCELLED", "Cancelled")
+        ];
+
+        private static readonly int[] PageSizeOptions = [5, 10, 20];
 
         public static string FormatEscalationStatusBadge(string? status)
         {
             return (status ?? string.Empty).ToUpperInvariant() switch
             {
-                "PENDING" => ":hourglass_flowing_sand: *PENDING*",
-                "IN_PROGRESS" => ":arrows_counterclockwise: *IN_PROGRESS*",
-                "RESOLVED" => ":white_check_mark: *RESOLVED*",
-                "CLOSED" => ":lock: *CLOSED*",
-                "CANCELLED" => ":no_entry_sign: *CANCELLED*",
-                _ => $"*{SanitizeSlackText(string.IsNullOrWhiteSpace(status) ? "UNKNOWN" : status.Trim())}*"
+                "PENDING" => "`PENDING`",
+                "IN_PROGRESS" => "`IN PROGRESS`",
+                "RESOLVED" => "`RESOLVED`",
+                "CLOSED" => "`CLOSED`",
+                "CANCELLED" => "`CANCELLED`",
+                _ => $"`{SanitizeSlackText(string.IsNullOrWhiteSpace(status) ? "UNKNOWN" : status.Trim().ToUpperInvariant())}`"
             };
         }
 
@@ -132,21 +146,21 @@ namespace Copilot.TeamsBotApi.Helpers
                     text = new
                     {
                         type = "mrkdwn",
-                        text = $"{FormatEscalationStatusBadge(status)}\n*Reference ID:* `{SanitizeSlackText(escalationId)}`"
+                        text = $"*STATUS*  {FormatEscalationStatusBadge(status)}\n*Reference*  `{SanitizeSlackText(escalationId)}`"
                     }
                 }
             };
 
             if (!string.IsNullOrWhiteSpace(resolutionText))
             {
-                var safeResolution = TruncateSafely(SanitizeSlackText(resolutionText.Trim()), 2800);
+                var safeResolution = FormatBlockquote(TruncateSafely(SanitizeSlackText(resolutionText.Trim()), 2600));
                 blocks.Add(new
                 {
                     type = "section",
                     text = new
                     {
                         type = "mrkdwn",
-                        text = $"*Expert response:*\n{safeResolution}"
+                        text = $"*Expert response*\n{safeResolution}"
                     }
                 });
             }
@@ -160,9 +174,20 @@ namespace Copilot.TeamsBotApi.Helpers
             string refreshButtonText,
             string emptyText,
             UserEscalationsPage? pageData,
-            string? errorMessage = null)
+            string? errorMessage = null,
+            string? selectedStatus = null,
+            int pageSize = 5)
         {
             var currentPage = pageData?.Page ?? 0;
+            var totalElements = pageData?.TotalElements ?? 0;
+            var totalPages = Math.Max(1, pageData?.TotalPages ?? 1);
+            var normalizedStatus = string.IsNullOrWhiteSpace(selectedStatus) ? null : selectedStatus.Trim().ToUpperInvariant();
+            var normalizedSize = PageSizeOptions.Contains(pageSize) ? pageSize : 5;
+
+            var statusLabel = StatusFilterOptions
+                .FirstOrDefault(o => string.Equals(o.Value, normalizedStatus, StringComparison.OrdinalIgnoreCase))
+                .Label ?? "All statuses";
+
             var blocks = new List<object>
             {
                 new
@@ -176,24 +201,17 @@ namespace Copilot.TeamsBotApi.Helpers
                 },
                 new
                 {
-                    type = "section",
-                    text = new
+                    type = "context",
+                    elements = new object[]
                     {
-                        type = "mrkdwn",
-                        text = subtitle
-                    },
-                    accessory = new
-                    {
-                        type = "button",
-                        action_id = AppHomeRefreshActionId,
-                        text = new
+                        new
                         {
-                            type = "plain_text",
-                            text = refreshButtonText
-                        },
-                        value = currentPage.ToString()
+                            type = "mrkdwn",
+                            text = $"{SanitizeSlackText(subtitle)}  ·  *{totalElements}* record(s)  ·  Filter: *{statusLabel}*  ·  Page *{currentPage + 1}* of *{totalPages}*"
+                        }
                     }
                 },
+                BuildAppHomeToolbar(currentPage, normalizedSize, normalizedStatus, refreshButtonText),
                 new { type = "divider" }
             };
 
@@ -205,7 +223,7 @@ namespace Copilot.TeamsBotApi.Helpers
                     text = new
                     {
                         type = "mrkdwn",
-                        text = $":warning: {SanitizeSlackText(errorMessage)}"
+                        text = $"*Unavailable* — {SanitizeSlackText(errorMessage)}"
                     }
                 });
                 return new { type = "home", blocks };
@@ -219,7 +237,7 @@ namespace Copilot.TeamsBotApi.Helpers
                     text = new
                     {
                         type = "mrkdwn",
-                        text = emptyText
+                        text = $"_{SanitizeSlackText(emptyText)}_"
                     }
                 });
                 return new { type = "home", blocks };
@@ -229,18 +247,17 @@ namespace Copilot.TeamsBotApi.Helpers
             {
                 var questionPreview = TruncateSafely(
                     SanitizeSlackText(item.QuestionText?.Trim() ?? string.Empty),
-                    300);
+                    400);
 
                 var sb = new StringBuilder();
-                sb.AppendLine($"{FormatEscalationStatusBadge(item.Status)}  •  `{FormatTimestampForDisplay(item.CreatedAt)}`");
-                sb.AppendLine($"*Question:* {questionPreview}");
+                sb.AppendLine($"{FormatEscalationStatusBadge(item.Status)}   `{FormatTimestampForDisplay(item.CreatedAt)}`");
+                sb.AppendLine($"*{questionPreview}*");
 
                 if (!string.IsNullOrWhiteSpace(item.ResolutionText))
                 {
-                    var responsePreview = TruncateSafely(
-                        SanitizeSlackText(item.ResolutionText.Trim()),
-                        1000);
-                    sb.AppendLine($"*Expert response:* {responsePreview}");
+                    var responsePreview = FormatBlockquote(
+                        TruncateSafely(SanitizeSlackText(item.ResolutionText.Trim()), 1200));
+                    sb.AppendLine(responsePreview);
                 }
 
                 blocks.Add(new
@@ -250,6 +267,33 @@ namespace Copilot.TeamsBotApi.Helpers
                     {
                         type = "mrkdwn",
                         text = sb.ToString().TrimEnd()
+                    }
+                });
+
+                var metaParts = new List<string>
+                {
+                    $"ID `{ShortId(item.Id)}`",
+                    $"Query `{SanitizeSlackText(item.QueryId)}`"
+                };
+                if (!string.IsNullOrWhiteSpace(item.ResolvedAt))
+                {
+                    metaParts.Add($"Resolved `{FormatTimestampForDisplay(item.ResolvedAt)}`");
+                }
+                else if (!string.IsNullOrWhiteSpace(item.UpdatedAt))
+                {
+                    metaParts.Add($"Updated `{FormatTimestampForDisplay(item.UpdatedAt)}`");
+                }
+
+                blocks.Add(new
+                {
+                    type = "context",
+                    elements = new object[]
+                    {
+                        new
+                        {
+                            type = "mrkdwn",
+                            text = string.Join("   ·   ", metaParts)
+                        }
                     }
                 });
                 blocks.Add(new { type = "divider" });
@@ -264,8 +308,8 @@ namespace Copilot.TeamsBotApi.Helpers
                     {
                         type = "button",
                         action_id = AppHomePrevPageActionId,
-                        text = new { type = "plain_text", text = "Previous" },
-                        value = (pageData.Page - 1).ToString()
+                        text = new { type = "plain_text", text = "← Previous" },
+                        value = EncodeHomeState(pageData.Page - 1, normalizedSize, normalizedStatus)
                     });
                 }
                 if (pageData.Page + 1 < pageData.TotalPages)
@@ -274,23 +318,10 @@ namespace Copilot.TeamsBotApi.Helpers
                     {
                         type = "button",
                         action_id = AppHomeNextPageActionId,
-                        text = new { type = "plain_text", text = "Next" },
-                        value = (pageData.Page + 1).ToString()
+                        text = new { type = "plain_text", text = "Next →" },
+                        value = EncodeHomeState(pageData.Page + 1, normalizedSize, normalizedStatus)
                     });
                 }
-
-                blocks.Add(new
-                {
-                    type = "context",
-                    elements = new object[]
-                    {
-                        new
-                        {
-                            type = "mrkdwn",
-                            text = $"Page {pageData.Page + 1} of {pageData.TotalPages} ({pageData.TotalElements} total)"
-                        }
-                    }
-                });
 
                 if (navElements.Count > 0)
                 {
@@ -303,6 +334,111 @@ namespace Copilot.TeamsBotApi.Helpers
             }
 
             return new { type = "home", blocks };
+        }
+
+        public static string EncodeHomeState(int page, int size, string? status)
+        {
+            var statusPart = string.IsNullOrWhiteSpace(status) ? "ALL" : status.Trim().ToUpperInvariant();
+            return $"{Math.Max(0, page)}|{Math.Clamp(size, 1, 100)}|{statusPart}";
+        }
+
+        public static (int Page, int Size, string? Status) DecodeHomeState(string? raw, int defaultSize = 5)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return (0, defaultSize, null);
+            }
+
+            var parts = raw.Split('|');
+            var page = parts.Length > 0 && int.TryParse(parts[0], out var p) ? Math.Max(0, p) : 0;
+            var size = parts.Length > 1 && int.TryParse(parts[1], out var s) ? Math.Clamp(s, 1, 100) : defaultSize;
+            var statusRaw = parts.Length > 2 ? parts[2].Trim().ToUpperInvariant() : "ALL";
+            var status = string.IsNullOrWhiteSpace(statusRaw) || statusRaw == "ALL" ? null : statusRaw;
+            return (page, size, status);
+        }
+
+        private static object BuildAppHomeToolbar(
+            int currentPage,
+            int pageSize,
+            string? selectedStatus,
+            string refreshButtonText)
+        {
+            var statusOptions = StatusFilterOptions
+                .Select(o => new
+                {
+                    text = new { type = "plain_text", text = o.Label },
+                    value = EncodeHomeState(0, pageSize, o.Value)
+                })
+                .ToArray();
+
+            var initialStatusOption = statusOptions.FirstOrDefault(o =>
+                string.Equals(
+                    DecodeHomeState(o.value, pageSize).Status,
+                    selectedStatus,
+                    StringComparison.OrdinalIgnoreCase)) ?? statusOptions[0];
+
+            var sizeOptions = PageSizeOptions
+                .Select(sz => new
+                {
+                    text = new { type = "plain_text", text = $"{sz} per page" },
+                    value = EncodeHomeState(0, sz, selectedStatus)
+                })
+                .ToArray();
+
+            var initialSizeOption = sizeOptions.FirstOrDefault(o =>
+                DecodeHomeState(o.value, pageSize).Size == pageSize) ?? sizeOptions[0];
+
+            return new
+            {
+                type = "actions",
+                elements = new object[]
+                {
+                    new
+                    {
+                        type = "static_select",
+                        action_id = AppHomeStatusFilterActionId,
+                        placeholder = new { type = "plain_text", text = "Filter status" },
+                        initial_option = initialStatusOption,
+                        options = statusOptions
+                    },
+                    new
+                    {
+                        type = "static_select",
+                        action_id = AppHomePageSizeActionId,
+                        placeholder = new { type = "plain_text", text = "Page size" },
+                        initial_option = initialSizeOption,
+                        options = sizeOptions
+                    },
+                    new
+                    {
+                        type = "button",
+                        action_id = AppHomeRefreshActionId,
+                        text = new
+                        {
+                            type = "plain_text",
+                            text = refreshButtonText
+                        },
+                        value = EncodeHomeState(currentPage, pageSize, selectedStatus)
+                    }
+                }
+            };
+        }
+
+        private static string FormatBlockquote(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return string.Empty;
+
+            var lines = text.Replace("\r\n", "\n").Split('\n');
+            return string.Join("\n", lines.Select(line => $"> {line}"));
+        }
+
+        private static string ShortId(string? id)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+                return "-";
+            var trimmed = id.Trim();
+            return trimmed.Length <= 8 ? trimmed : $"{trimmed[..8]}…";
         }
 
         private static string FormatTimestampForDisplay(string? isoTimestamp)

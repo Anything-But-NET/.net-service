@@ -162,11 +162,11 @@ public class SlackAppHomeTests
             CreateLocalizer(),
             NullLogger<SlackAppHomeService>.Instance);
 
-        await service.PublishHomeTabAsync("U012AB3CD", page: 0, size: 20);
+        await service.PublishHomeTabAsync("U012AB3CD", page: 0, size: 5, status: "RESOLVED");
 
         var recorded = requests.ToArray();
         Assert.Contains(recorded, r =>
-            r.Url == "http://java-service:8080/api/v1/chat/escalations?requester_email=oleh.pona%40company.com&page=0&size=20");
+            r.Url == "http://java-service:8080/api/v1/chat/escalations?requester_email=oleh.pona%40company.com&page=0&size=5&status=RESOLVED");
 
         var publishCall = recorded.Single(r => r.Url == "https://slack.com/api/views.publish");
         using var doc = JsonDocument.Parse(publishCall.Body);
@@ -175,6 +175,8 @@ public class SlackAppHomeTests
         Assert.Contains("How to get internet compensation?", viewJson);
         Assert.Contains("Submit the form on SharePoint.", viewJson);
         Assert.Contains(SlackMessageFormatter.AppHomeRefreshActionId, viewJson);
+        Assert.Contains(SlackMessageFormatter.AppHomeStatusFilterActionId, viewJson);
+        Assert.Contains(SlackMessageFormatter.AppHomePageSizeActionId, viewJson);
     }
 
     [Fact]
@@ -216,7 +218,7 @@ public class SlackAppHomeTests
     public async Task SlackController_AppHomeOpened_TriggersPublishOnlyForHomeTab()
     {
         var appHomeMock = new Mock<ISlackAppHomeService>();
-        appHomeMock.Setup(s => s.PublishHomeTabAsync("U012AB3CD", 0, 20, It.IsAny<CancellationToken>()))
+        appHomeMock.Setup(s => s.PublishHomeTabAsync("U012AB3CD", 0, 5, null, It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
         var factoryMock = new Mock<IHttpClientFactory>();
@@ -239,7 +241,7 @@ public class SlackAppHomeTests
         Assert.IsType<OkResult>(result);
         await Task.Delay(50);
 
-        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 0, 20, It.IsAny<CancellationToken>()), Times.Once);
+        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 0, 5, null, It.IsAny<CancellationToken>()), Times.Once);
 
         var messagesPayload = JsonDocument.Parse(
             "{\"type\":\"event_callback\",\"event\":{\"type\":\"app_home_opened\",\"user\":\"U012AB3CD\",\"tab\":\"messages\"}}")
@@ -253,10 +255,15 @@ public class SlackAppHomeTests
     }
 
     [Fact]
-    public async Task SlackInteractionsController_AppHomeRefreshAndPagination_TriggersPublishWithTargetPage()
+    public async Task SlackInteractionsController_AppHomeControls_PreservePageSizeAndStatusFilter()
     {
         var appHomeMock = new Mock<ISlackAppHomeService>();
-        appHomeMock.Setup(s => s.PublishHomeTabAsync(It.IsAny<string>(), It.IsAny<int>(), 20, It.IsAny<CancellationToken>()))
+        appHomeMock.Setup(s => s.PublishHomeTabAsync(
+                It.IsAny<string>(),
+                It.IsAny<int>(),
+                It.IsAny<int>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
         var factoryMock = new Mock<IHttpClientFactory>();
@@ -271,21 +278,23 @@ public class SlackAppHomeTests
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
 
-        var refreshPayload = JsonSerializer.Serialize(new
+        var filterPayload = JsonSerializer.Serialize(new
         {
             type = "block_actions",
             user = new { id = "U012AB3CD" },
             actions = new[]
             {
-                new { action_id = SlackMessageFormatter.AppHomeRefreshActionId, value = "0" }
+                new
+                {
+                    action_id = SlackMessageFormatter.AppHomeStatusFilterActionId,
+                    selected_option = new { value = "0|10|RESOLVED" }
+                }
             }
         });
 
-        var result = controller.ReceiveInteraction(refreshPayload);
-        Assert.IsType<OkResult>(result);
+        Assert.IsType<OkResult>(controller.ReceiveInteraction(filterPayload));
         await Task.Delay(50);
-
-        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 0, 20, It.IsAny<CancellationToken>()), Times.Once);
+        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 0, 10, "RESOLVED", It.IsAny<CancellationToken>()), Times.Once);
 
         var nextPagePayload = JsonSerializer.Serialize(new
         {
@@ -293,14 +302,34 @@ public class SlackAppHomeTests
             user = new { id = "U012AB3CD" },
             actions = new[]
             {
-                new { action_id = SlackMessageFormatter.AppHomeNextPageActionId, value = "2" }
+                new
+                {
+                    action_id = SlackMessageFormatter.AppHomeNextPageActionId,
+                    value = "2|10|RESOLVED"
+                }
             }
         });
 
-        var nextResult = controller.ReceiveInteraction(nextPagePayload);
-        Assert.IsType<OkResult>(nextResult);
+        Assert.IsType<OkResult>(controller.ReceiveInteraction(nextPagePayload));
         await Task.Delay(50);
+        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 2, 10, "RESOLVED", It.IsAny<CancellationToken>()), Times.Once);
 
-        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 2, 20, It.IsAny<CancellationToken>()), Times.Once);
+        var refreshPayload = JsonSerializer.Serialize(new
+        {
+            type = "block_actions",
+            user = new { id = "U012AB3CD" },
+            actions = new[]
+            {
+                new
+                {
+                    action_id = SlackMessageFormatter.AppHomeRefreshActionId,
+                    value = "2|10|RESOLVED"
+                }
+            }
+        });
+
+        Assert.IsType<OkResult>(controller.ReceiveInteraction(refreshPayload));
+        await Task.Delay(50);
+        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 2, 10, "RESOLVED", It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 }
