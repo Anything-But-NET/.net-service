@@ -1,0 +1,306 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Copilot.Contracts;
+using Copilot.TeamsBotApi.Controllers;
+using Copilot.TeamsBotApi.Helpers;
+using Copilot.TeamsBotApi.Resources;
+using Copilot.TeamsBotApi.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using Moq.Protected;
+
+namespace Copilot.TeamsBotApi.Tests;
+
+public class SlackAppHomeTests
+{
+    private static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK) =>
+        new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static IStringLocalizer<BotMessages> CreateLocalizer()
+    {
+        var mock = new Mock<IStringLocalizer<BotMessages>>();
+        mock.Setup(l => l[It.IsAny<string>()])
+            .Returns((string key) => new LocalizedString(key, key));
+        return mock.Object;
+    }
+
+    private static IConfiguration CreateConfig() =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Slack:BotToken"] = "xoxb-test-token",
+                ["JavaCore:ChatApiUrl"] = "http://java-service:8080/api/v1/chat/question",
+                ["JavaCore:EscalationApiUrl"] = "http://java-service:8080/api/v1/chat/escalations"
+            })
+            .Build();
+
+    [Fact]
+    public async Task SlackApiClient_PostMessageWithThreadTsAndPublishHomeView_SendExpectedPayloads()
+    {
+        var requests = new ConcurrentQueue<(string Url, string Body)>();
+        var handlerMock = new Mock<HttpMessageHandler>();
+        handlerMock
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Returns(async (HttpRequestMessage req, CancellationToken ct) =>
+            {
+                var body = req.Content is null ? string.Empty : await req.Content.ReadAsStringAsync(ct);
+                requests.Enqueue((req.RequestUri!.ToString(), body));
+                return Json("{\"ok\":true,\"ts\":\"1733076000.000500\"}");
+            });
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        factoryMock.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handlerMock.Object));
+
+        var client = new SlackApiClient(factoryMock.Object, CreateConfig(), NullLogger<SlackApiClient>.Instance);
+
+        var ts = await client.PostMessageAsync("C012", "Thread reply", threadTs: "1733076000.000100");
+        Assert.Equal("1733076000.000500", ts);
+
+        var published = await client.PublishHomeViewAsync("U012", new { type = "home", blocks = Array.Empty<object>() });
+        Assert.True(published);
+
+        var recorded = requests.ToArray();
+        Assert.Equal(2, recorded.Length);
+
+        Assert.Equal("https://slack.com/api/chat.postMessage", recorded[0].Url);
+        using (var doc = JsonDocument.Parse(recorded[0].Body))
+        {
+            Assert.Equal("C012", doc.RootElement.GetProperty("channel").GetString());
+            Assert.Equal("Thread reply", doc.RootElement.GetProperty("text").GetString());
+            Assert.Equal("1733076000.000100", doc.RootElement.GetProperty("thread_ts").GetString());
+        }
+
+        Assert.Equal("https://slack.com/api/views.publish", recorded[1].Url);
+        using (var doc = JsonDocument.Parse(recorded[1].Body))
+        {
+            Assert.Equal("U012", doc.RootElement.GetProperty("user_id").GetString());
+            Assert.Equal("home", doc.RootElement.GetProperty("view").GetProperty("type").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task SlackAppHomeService_PublishesPaginatedEscalationsView()
+    {
+        var requests = new ConcurrentQueue<(string Url, string Body)>();
+        var handlerMock = new Mock<HttpMessageHandler>();
+        handlerMock
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Returns(async (HttpRequestMessage req, CancellationToken ct) =>
+            {
+                var url = req.RequestUri!.ToString();
+                var body = req.Content is null ? string.Empty : await req.Content.ReadAsStringAsync(ct);
+                requests.Enqueue((url, body));
+
+                if (url.Contains("users.info"))
+                {
+                    return Json("{\"ok\":true,\"user\":{\"profile\":{\"email\":\"oleh.pona@company.com\"}}}");
+                }
+
+                if (url.Contains("/api/v1/chat/escalations"))
+                {
+                    var page = new UserEscalationsPage
+                    {
+                        Page = 0,
+                        Size = 20,
+                        TotalElements = 2,
+                        TotalPages = 1,
+                        Items =
+                        [
+                            new UserEscalationItem
+                            {
+                                Id = "esc-1",
+                                QueryId = "req-1",
+                                QuestionText = "How to get internet compensation?",
+                                Status = "RESOLVED",
+                                ResolutionText = "Submit the form on SharePoint.",
+                                CreatedAt = "2026-12-01T18:00:00Z",
+                                UpdatedAt = "2026-12-01T18:10:00Z",
+                                ResolvedAt = "2026-12-01T18:10:00Z"
+                            },
+                            new UserEscalationItem
+                            {
+                                Id = "esc-2",
+                                QueryId = "req-2",
+                                QuestionText = "How to request VPN?",
+                                Status = "PENDING",
+                                ResolutionText = null,
+                                CreatedAt = "2026-12-01T17:00:00Z",
+                                UpdatedAt = "2026-12-01T17:00:00Z",
+                                ResolvedAt = null
+                            }
+                        ]
+                    };
+                    return Json(JsonSerializer.Serialize(page));
+                }
+
+                return Json("{\"ok\":true}");
+            });
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        factoryMock.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handlerMock.Object));
+
+        var config = CreateConfig();
+        var slackClient = new SlackApiClient(factoryMock.Object, config, NullLogger<SlackApiClient>.Instance);
+        var service = new SlackAppHomeService(
+            slackClient,
+            factoryMock.Object,
+            config,
+            CreateLocalizer(),
+            NullLogger<SlackAppHomeService>.Instance);
+
+        await service.PublishHomeTabAsync("U012AB3CD", page: 0, size: 20);
+
+        var recorded = requests.ToArray();
+        Assert.Contains(recorded, r =>
+            r.Url == "http://java-service:8080/api/v1/chat/escalations?requester_email=oleh.pona%40company.com&page=0&size=20");
+
+        var publishCall = recorded.Single(r => r.Url == "https://slack.com/api/views.publish");
+        using var doc = JsonDocument.Parse(publishCall.Body);
+        Assert.Equal("U012AB3CD", doc.RootElement.GetProperty("user_id").GetString());
+        var viewJson = doc.RootElement.GetProperty("view").GetRawText();
+        Assert.Contains("How to get internet compensation?", viewJson);
+        Assert.Contains("Submit the form on SharePoint.", viewJson);
+        Assert.Contains(SlackMessageFormatter.AppHomeRefreshActionId, viewJson);
+    }
+
+    [Fact]
+    public async Task SlackAppHomeService_WhenBackendFails_StillPublishesErrorHomeView()
+    {
+        var publishedViews = new ConcurrentQueue<string>();
+        var slackMock = new Mock<ISlackApiClient>();
+        slackMock.Setup(s => s.GetUserEmailAsync("U012")).ReturnsAsync("user@company.com");
+        slackMock.Setup(s => s.PublishHomeViewAsync("U012", It.IsAny<object>()))
+            .Callback<string, object>((_, v) => publishedViews.Enqueue(JsonSerializer.Serialize(v)))
+            .ReturnsAsync(true);
+
+        var handlerMock = new Mock<HttpMessageHandler>();
+        handlerMock
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        factoryMock.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handlerMock.Object));
+
+        var service = new SlackAppHomeService(
+            slackMock.Object,
+            factoryMock.Object,
+            CreateConfig(),
+            CreateLocalizer(),
+            NullLogger<SlackAppHomeService>.Instance);
+
+        await service.PublishHomeTabAsync("U012");
+
+        Assert.Single(publishedViews);
+        Assert.Contains("AppHomeLoadFailed", publishedViews.First());
+    }
+
+    [Fact]
+    public async Task SlackController_AppHomeOpened_TriggersPublishOnlyForHomeTab()
+    {
+        var appHomeMock = new Mock<ISlackAppHomeService>();
+        appHomeMock.Setup(s => s.PublishHomeTabAsync("U012AB3CD", 0, 20, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        var controller = new SlackController(
+            NullLogger<SlackController>.Instance,
+            factoryMock.Object,
+            CreateConfig(),
+            CreateLocalizer(),
+            new Mock<ISlackApiClient>().Object,
+            appHomeMock.Object)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+        var homePayload = JsonDocument.Parse(
+            "{\"type\":\"event_callback\",\"event\":{\"type\":\"app_home_opened\",\"user\":\"U012AB3CD\",\"tab\":\"home\"}}")
+            .RootElement;
+
+        var result = controller.ReceiveEvent(homePayload);
+        Assert.IsType<OkResult>(result);
+        await Task.Delay(50);
+
+        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 0, 20, It.IsAny<CancellationToken>()), Times.Once);
+
+        var messagesPayload = JsonDocument.Parse(
+            "{\"type\":\"event_callback\",\"event\":{\"type\":\"app_home_opened\",\"user\":\"U012AB3CD\",\"tab\":\"messages\"}}")
+            .RootElement;
+
+        var msgResult = controller.ReceiveEvent(messagesPayload);
+        Assert.IsType<OkResult>(msgResult);
+        await Task.Delay(50);
+
+        appHomeMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task SlackInteractionsController_AppHomeRefreshAndPagination_TriggersPublishWithTargetPage()
+    {
+        var appHomeMock = new Mock<ISlackAppHomeService>();
+        appHomeMock.Setup(s => s.PublishHomeTabAsync(It.IsAny<string>(), It.IsAny<int>(), 20, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        var controller = new SlackInteractionsController(
+            NullLogger<SlackInteractionsController>.Instance,
+            factoryMock.Object,
+            CreateConfig(),
+            CreateLocalizer(),
+            new Mock<ISlackApiClient>().Object,
+            appHomeMock.Object)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+        var refreshPayload = JsonSerializer.Serialize(new
+        {
+            type = "block_actions",
+            user = new { id = "U012AB3CD" },
+            actions = new[]
+            {
+                new { action_id = SlackMessageFormatter.AppHomeRefreshActionId, value = "0" }
+            }
+        });
+
+        var result = controller.ReceiveInteraction(refreshPayload);
+        Assert.IsType<OkResult>(result);
+        await Task.Delay(50);
+
+        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 0, 20, It.IsAny<CancellationToken>()), Times.Once);
+
+        var nextPagePayload = JsonSerializer.Serialize(new
+        {
+            type = "block_actions",
+            user = new { id = "U012AB3CD" },
+            actions = new[]
+            {
+                new { action_id = SlackMessageFormatter.AppHomeNextPageActionId, value = "2" }
+            }
+        });
+
+        var nextResult = controller.ReceiveInteraction(nextPagePayload);
+        Assert.IsType<OkResult>(nextResult);
+        await Task.Delay(50);
+
+        appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 2, 20, It.IsAny<CancellationToken>()), Times.Once);
+    }
+}

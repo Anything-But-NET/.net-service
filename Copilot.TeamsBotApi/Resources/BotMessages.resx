@@ -141,4 +141,28 @@
 	<data name="EscalationSubmitFailed" xml:space="preserve">
 		<value>Sorry, I could not record your escalation request right now. Please try again later.</value>
 	</data>
+	<data name="EscalationStatusUpdated" xml:space="preserve">
+		<value>Escalation {0} status updated: {1}</value>
+	</data>
+	<data name="EscalationResolvedThread" xml:space="preserve">
+		<value>An expert has responded to your escalation:</value>
+	</data>
+	<data name="EscalationCancelledThread" xml:space="preserve">
+		<value>This escalation was cancelled.</value>
+	</data>
+	<data name="AppHomeTitle" xml:space="preserve">
+		<value>Your Escalations</value>
+	</data>
+	<data name="AppHomeSubtitle" xml:space="preserve">
+		<value>Track questions you sent for expert review.</value>
+	</data>
+	<data name="AppHomeRefreshButton" xml:space="preserve">
+		<value>Refresh</value>
+	</data>
+	<data name="AppHomeEmpty" xml:space="preserve">
+		<value>You have no escalations yet.</value>
+	</data>
+	<data name="AppHomeLoadFailed" xml:space="preserve">
+		<value>Unable to load your escalations right now. Please try refreshing.</value>
+	</data>
 </root>

@@ -102,6 +102,217 @@ namespace Copilot.TeamsBotApi.Helpers
 
         public const string EscalationConfirmActionId = "escalation_confirm";
         public const string EscalationDeclineActionId = "escalation_decline";
+        public const string AppHomeRefreshActionId = "app_home_refresh";
+        public const string AppHomePrevPageActionId = "app_home_prev_page";
+        public const string AppHomeNextPageActionId = "app_home_next_page";
+
+        public static string FormatEscalationStatusBadge(string? status)
+        {
+            return (status ?? string.Empty).ToUpperInvariant() switch
+            {
+                "PENDING" => ":hourglass_flowing_sand: *PENDING*",
+                "IN_PROGRESS" => ":arrows_counterclockwise: *IN_PROGRESS*",
+                "RESOLVED" => ":white_check_mark: *RESOLVED*",
+                "CLOSED" => ":lock: *CLOSED*",
+                "CANCELLED" => ":no_entry_sign: *CANCELLED*",
+                _ => $"*{SanitizeSlackText(string.IsNullOrWhiteSpace(status) ? "UNKNOWN" : status.Trim())}*"
+            };
+        }
+
+        public static object[] BuildEscalationStatusBlocks(
+            string escalationId,
+            string status,
+            string? resolutionText = null)
+        {
+            var blocks = new List<object>
+            {
+                new
+                {
+                    type = "section",
+                    text = new
+                    {
+                        type = "mrkdwn",
+                        text = $"{FormatEscalationStatusBadge(status)}\n*Reference ID:* `{SanitizeSlackText(escalationId)}`"
+                    }
+                }
+            };
+
+            if (!string.IsNullOrWhiteSpace(resolutionText))
+            {
+                var safeResolution = TruncateSafely(SanitizeSlackText(resolutionText.Trim()), 2800);
+                blocks.Add(new
+                {
+                    type = "section",
+                    text = new
+                    {
+                        type = "mrkdwn",
+                        text = $"*Expert response:*\n{safeResolution}"
+                    }
+                });
+            }
+
+            return blocks.ToArray();
+        }
+
+        public static object BuildAppHomeView(
+            string title,
+            string subtitle,
+            string refreshButtonText,
+            string emptyText,
+            UserEscalationsPage? pageData,
+            string? errorMessage = null)
+        {
+            var currentPage = pageData?.Page ?? 0;
+            var blocks = new List<object>
+            {
+                new
+                {
+                    type = "header",
+                    text = new
+                    {
+                        type = "plain_text",
+                        text = title
+                    }
+                },
+                new
+                {
+                    type = "section",
+                    text = new
+                    {
+                        type = "mrkdwn",
+                        text = subtitle
+                    },
+                    accessory = new
+                    {
+                        type = "button",
+                        action_id = AppHomeRefreshActionId,
+                        text = new
+                        {
+                            type = "plain_text",
+                            text = refreshButtonText
+                        },
+                        value = currentPage.ToString()
+                    }
+                },
+                new { type = "divider" }
+            };
+
+            if (!string.IsNullOrWhiteSpace(errorMessage))
+            {
+                blocks.Add(new
+                {
+                    type = "section",
+                    text = new
+                    {
+                        type = "mrkdwn",
+                        text = $":warning: {SanitizeSlackText(errorMessage)}"
+                    }
+                });
+                return new { type = "home", blocks };
+            }
+
+            if (pageData is null || pageData.Items.Count == 0)
+            {
+                blocks.Add(new
+                {
+                    type = "section",
+                    text = new
+                    {
+                        type = "mrkdwn",
+                        text = emptyText
+                    }
+                });
+                return new { type = "home", blocks };
+            }
+
+            foreach (var item in pageData.Items.Take(20))
+            {
+                var questionPreview = TruncateSafely(
+                    SanitizeSlackText(item.QuestionText?.Trim() ?? string.Empty),
+                    300);
+
+                var sb = new StringBuilder();
+                sb.AppendLine($"{FormatEscalationStatusBadge(item.Status)}  •  `{FormatTimestampForDisplay(item.CreatedAt)}`");
+                sb.AppendLine($"*Question:* {questionPreview}");
+
+                if (!string.IsNullOrWhiteSpace(item.ResolutionText))
+                {
+                    var responsePreview = TruncateSafely(
+                        SanitizeSlackText(item.ResolutionText.Trim()),
+                        1000);
+                    sb.AppendLine($"*Expert response:* {responsePreview}");
+                }
+
+                blocks.Add(new
+                {
+                    type = "section",
+                    text = new
+                    {
+                        type = "mrkdwn",
+                        text = sb.ToString().TrimEnd()
+                    }
+                });
+                blocks.Add(new { type = "divider" });
+            }
+
+            if (pageData.TotalPages > 1)
+            {
+                var navElements = new List<object>();
+                if (pageData.Page > 0)
+                {
+                    navElements.Add(new
+                    {
+                        type = "button",
+                        action_id = AppHomePrevPageActionId,
+                        text = new { type = "plain_text", text = "Previous" },
+                        value = (pageData.Page - 1).ToString()
+                    });
+                }
+                if (pageData.Page + 1 < pageData.TotalPages)
+                {
+                    navElements.Add(new
+                    {
+                        type = "button",
+                        action_id = AppHomeNextPageActionId,
+                        text = new { type = "plain_text", text = "Next" },
+                        value = (pageData.Page + 1).ToString()
+                    });
+                }
+
+                blocks.Add(new
+                {
+                    type = "context",
+                    elements = new object[]
+                    {
+                        new
+                        {
+                            type = "mrkdwn",
+                            text = $"Page {pageData.Page + 1} of {pageData.TotalPages} ({pageData.TotalElements} total)"
+                        }
+                    }
+                });
+
+                if (navElements.Count > 0)
+                {
+                    blocks.Add(new
+                    {
+                        type = "actions",
+                        elements = navElements.ToArray()
+                    });
+                }
+            }
+
+            return new { type = "home", blocks };
+        }
+
+        private static string FormatTimestampForDisplay(string? isoTimestamp)
+        {
+            if (DateTimeOffset.TryParse(isoTimestamp, out var dto))
+            {
+                return dto.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'");
+            }
+            return string.IsNullOrWhiteSpace(isoTimestamp) ? "-" : SanitizeSlackText(isoTimestamp);
+        }
 
         public static object[] BuildEscalationConfirmationBlocks(
             string promptText,

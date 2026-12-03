@@ -1,8 +1,10 @@
+using Confluent.Kafka;
 using Copilot.Contracts;
 using Copilot.IngestionWorker.Adapters;
 using Copilot.IngestionWorker.Services;
 using Copilot.IngestionWorker.Services.Parsing;
 using Copilot.IngestionWorker.Services.Parsing.Parsers;
+using Copilot.TeamsBotApi.Consumers;
 using Copilot.TeamsBotApi.Health;
 using Copilot.TeamsBotApi.Services;
 using MassTransit;
@@ -21,6 +23,7 @@ builder.Services.AddHttpClient("JavaCore", client =>
 
 builder.Services.AddSingleton<IngestionTriggerService>();
 builder.Services.AddSingleton<ISlackApiClient, SlackApiClient>();
+builder.Services.AddSingleton<ISlackAppHomeService, SlackAppHomeService>();
 
 builder.Services.AddSingleton(sp => GraphClientFactory.Create(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<IMockSharePointAdapter, MockSharePointAdapter>();
@@ -40,17 +43,29 @@ builder.Services.Configure<MassTransitHostOptions>(options =>
 
 builder.Services.AddMassTransit(x =>
 {
+    x.AddConsumer<EscalationStatusChangedConsumer>();
     x.UsingInMemory((context, cfg) => cfg.ConfigureEndpoints(context));
 
     x.AddRider(rider =>
     {
         rider.AddProducer<DocumentUpsertEvent>("rag.documents.ingestion.v1");
         rider.AddProducer<KafkaUserAclUpsert>("rag.users.acl.v1");
+        rider.AddConsumer<EscalationStatusChangedConsumer>();
 
         rider.UsingKafka((context, k) =>
         {
             var kafkaHost = builder.Configuration["Kafka:Host"] ?? "kafka:9094";
             k.Host(kafkaHost);
+
+            var escalationStatusTopic = builder.Configuration["Kafka:EscalationStatusTopic"] ?? "copilot.escalations.status.v1";
+            var consumerGroup = builder.Configuration["Kafka:ConsumerGroup"] ?? "net-gateway-group";
+
+            k.TopicEndpoint<string, EscalationStatusChangedEvent>(escalationStatusTopic, consumerGroup, e =>
+            {
+                e.AutoOffsetReset = AutoOffsetReset.Earliest;
+                e.UseMessageRetry(r => r.Interval(3, TimeSpan.FromSeconds(2)));
+                e.ConfigureConsumer<EscalationStatusChangedConsumer>(context);
+            });
         });
     });
 });
