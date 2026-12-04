@@ -119,6 +119,46 @@ namespace Copilot.TeamsBotApi.Helpers
         ];
 
         private static readonly int[] PageSizeOptions = [5, 10, 20];
+        private static readonly HashSet<string> AllowedStatusFilters = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "PENDING",
+            "IN_PROGRESS",
+            "RESOLVED",
+            "CLOSED",
+            "CANCELLED"
+        };
+
+        private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+
+        public static int NormalizeAppHomePageSize(int pageSize) =>
+            PageSizeOptions.Contains(pageSize) ? pageSize : PageSizeOptions[0];
+
+        public static string? NormalizeEscalationStatusFilter(string? status)
+        {
+            if (string.IsNullOrWhiteSpace(status))
+                return null;
+
+            var normalized = status.Trim().ToUpperInvariant();
+            return AllowedStatusFilters.Contains(normalized) ? normalized : null;
+        }
+
+        public static string FormatEscalationThreadReply(string header, string? resolutionText)
+        {
+            if (string.IsNullOrWhiteSpace(resolutionText))
+            {
+                return header;
+            }
+
+            var sanitizedBody = SanitizeSlackText(resolutionText.Trim());
+            var combined = $"{header}\n\n{sanitizedBody}";
+
+            if (combined.Length > MaxSlackMessageLength)
+            {
+                return TruncateSafely(combined, MaxSlackMessageLength - TruncationSuffix.Length) + TruncationSuffix;
+            }
+
+            return combined;
+        }
 
         public static string FormatEscalationStatusBadge(string? status)
         {
@@ -153,7 +193,8 @@ namespace Copilot.TeamsBotApi.Helpers
 
             if (!string.IsNullOrWhiteSpace(resolutionText))
             {
-                var safeResolution = FormatBlockquote(TruncateSafely(SanitizeSlackText(resolutionText.Trim()), 2600));
+                var quotedResolution = FormatBlockquote(SanitizeSlackText(resolutionText.Trim()));
+                var safeResolution = TruncateSafely(quotedResolution, 2900);
                 blocks.Add(new
                 {
                     type = "section",
@@ -181,8 +222,8 @@ namespace Copilot.TeamsBotApi.Helpers
             var currentPage = pageData?.Page ?? 0;
             var totalElements = pageData?.TotalElements ?? 0;
             var totalPages = Math.Max(1, pageData?.TotalPages ?? 1);
-            var normalizedStatus = string.IsNullOrWhiteSpace(selectedStatus) ? null : selectedStatus.Trim().ToUpperInvariant();
-            var normalizedSize = PageSizeOptions.Contains(pageSize) ? pageSize : 5;
+            var normalizedStatus = NormalizeEscalationStatusFilter(selectedStatus);
+            var normalizedSize = NormalizeAppHomePageSize(pageSize);
 
             var statusLabel = StatusFilterOptions
                 .FirstOrDefault(o => string.Equals(o.Value, normalizedStatus, StringComparison.OrdinalIgnoreCase))
@@ -243,20 +284,17 @@ namespace Copilot.TeamsBotApi.Helpers
                 return new { type = "home", blocks };
             }
 
-            foreach (var item in pageData.Items.Take(20))
+            foreach (var item in pageData.Items.Take(normalizedSize))
             {
-                var questionPreview = TruncateSafely(
-                    SanitizeSlackText(item.QuestionText?.Trim() ?? string.Empty),
-                    400);
-
                 var sb = new StringBuilder();
                 sb.AppendLine($"{FormatEscalationStatusBadge(item.Status)}   `{FormatTimestampForDisplay(item.CreatedAt)}`");
-                sb.AppendLine($"*{questionPreview}*");
+                sb.AppendLine(FormatInlineBoldQuestion(item.QuestionText, 400));
 
                 if (!string.IsNullOrWhiteSpace(item.ResolutionText))
                 {
-                    var responsePreview = FormatBlockquote(
-                        TruncateSafely(SanitizeSlackText(item.ResolutionText.Trim()), 1200));
+                    var responsePreview = TruncateSafely(
+                        FormatBlockquote(SanitizeSlackText(item.ResolutionText.Trim())),
+                        1200);
                     sb.AppendLine(responsePreview);
                 }
 
@@ -311,22 +349,25 @@ namespace Copilot.TeamsBotApi.Helpers
 
         public static string EncodeHomeState(int page, int size, string? status)
         {
-            var statusPart = string.IsNullOrWhiteSpace(status) ? "ALL" : status.Trim().ToUpperInvariant();
-            return $"{Math.Max(0, page)}|{Math.Clamp(size, 1, 100)}|{statusPart}";
+            var normalizedSize = NormalizeAppHomePageSize(size);
+            var normalizedStatus = NormalizeEscalationStatusFilter(status) ?? "ALL";
+            return $"{Math.Max(0, page)}|{normalizedSize}|{normalizedStatus}";
         }
 
         public static (int Page, int Size, string? Status) DecodeHomeState(string? raw, int defaultSize = 5)
         {
+            var safeDefaultSize = NormalizeAppHomePageSize(defaultSize);
             if (string.IsNullOrWhiteSpace(raw))
             {
-                return (0, defaultSize, null);
+                return (0, safeDefaultSize, null);
             }
 
             var parts = raw.Split('|');
             var page = parts.Length > 0 && int.TryParse(parts[0], out var p) ? Math.Max(0, p) : 0;
-            var size = parts.Length > 1 && int.TryParse(parts[1], out var s) ? Math.Clamp(s, 1, 100) : defaultSize;
-            var statusRaw = parts.Length > 2 ? parts[2].Trim().ToUpperInvariant() : "ALL";
-            var status = string.IsNullOrWhiteSpace(statusRaw) || statusRaw == "ALL" ? null : statusRaw;
+            var size = parts.Length > 1 && int.TryParse(parts[1], out var s)
+                ? NormalizeAppHomePageSize(s)
+                : safeDefaultSize;
+            var status = parts.Length > 2 ? NormalizeEscalationStatusFilter(parts[2]) : null;
             return (page, size, status);
         }
 
@@ -397,6 +438,19 @@ namespace Copilot.TeamsBotApi.Helpers
             };
         }
 
+        private static string FormatInlineBoldQuestion(string? questionText, int maxLength)
+        {
+            if (string.IsNullOrWhiteSpace(questionText))
+            {
+                return "_(No question text)_";
+            }
+
+            var singleLine = WhitespaceRegex.Replace(questionText.Trim(), " ");
+            var sanitized = SanitizeSlackText(singleLine).Replace("*", "∗");
+            var truncated = TruncateSafely(sanitized, maxLength);
+            return string.IsNullOrWhiteSpace(truncated) ? "_(No question text)_" : $"*{truncated}*";
+        }
+
         private static string FormatBlockquote(string text)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -404,14 +458,6 @@ namespace Copilot.TeamsBotApi.Helpers
 
             var lines = text.Replace("\r\n", "\n").Split('\n');
             return string.Join("\n", lines.Select(line => $"> {line}"));
-        }
-
-        private static string ShortId(string? id)
-        {
-            if (string.IsNullOrWhiteSpace(id))
-                return "-";
-            var trimmed = id.Trim();
-            return trimmed.Length <= 8 ? trimmed : $"{trimmed[..8]}…";
         }
 
         private static string FormatTimestampForDisplay(string? isoTimestamp)

@@ -37,7 +37,7 @@ builder.Services.AddLocalization();
 
 builder.Services.Configure<MassTransitHostOptions>(options =>
 {
-    options.WaitUntilStarted = false;
+    options.WaitUntilStarted = true;
     options.StartTimeout = TimeSpan.FromSeconds(60);
 });
 
@@ -61,6 +61,11 @@ builder.Services.AddMassTransit(x =>
 
             k.TopicEndpoint<string, EscalationStatusChangedEvent>(escalationStatusTopic, consumerGroup, e =>
             {
+                e.CreateIfMissing(t =>
+                {
+                    t.NumPartitions = 1;
+                    t.ReplicationFactor = 1;
+                });
                 e.AutoOffsetReset = AutoOffsetReset.Earliest;
                 e.UseMessageRetry(r => r.Interval(3, TimeSpan.FromSeconds(2)));
                 e.ConfigureConsumer<EscalationStatusChangedConsumer>(context);

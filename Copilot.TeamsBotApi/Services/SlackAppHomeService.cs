@@ -54,90 +54,123 @@ public sealed class SlackAppHomeService : ISlackAppHomeService
         }
 
         var safePage = Math.Max(0, page);
-        var safeSize = Math.Clamp(size, 1, 100);
-        var normalizedStatus = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
-
-        var title = GetLocalized("AppHomeTitle", "Escalation Ledger");
-        var subtitle = GetLocalized("AppHomeSubtitle", "Traceable record of questions routed to human review.");
-        var refreshText = GetLocalized("AppHomeRefreshButton", "Refresh");
-        var emptyText = GetLocalized("AppHomeEmpty", "No escalations match the current filter.");
+        var safeSize = SlackMessageFormatter.NormalizeAppHomePageSize(size);
+        var normalizedStatus = SlackMessageFormatter.NormalizeEscalationStatusFilter(status);
 
         try
         {
-            var email = await _slackApiClient.GetUserEmailAsync(userId);
-            if (string.IsNullOrWhiteSpace(email))
+            var title = GetLocalized("AppHomeTitle", "Escalation Ledger");
+            var subtitle = GetLocalized("AppHomeSubtitle", "Traceable record of questions routed to human review.");
+            var refreshText = GetLocalized("AppHomeRefreshButton", "Refresh");
+            var emptyText = GetLocalized("AppHomeEmpty", "No escalations match the current filter.");
+
+            try
             {
-                var emailErrorView = SlackMessageFormatter.BuildAppHomeView(
+                var email = await _slackApiClient.GetUserEmailAsync(userId);
+                if (string.IsNullOrWhiteSpace(email))
+                {
+                    await TryPublishErrorViewAsync(
+                        userId,
+                        title,
+                        subtitle,
+                        refreshText,
+                        emptyText,
+                        GetLocalized("EmailNotFound", "Could not identify your email in the system."),
+                        normalizedStatus,
+                        safeSize);
+                    return;
+                }
+
+                var baseEscalationUrl = SlackInteractionsController.ResolveEscalationApiUrl(_configuration);
+                var requestUrl = $"{baseEscalationUrl}?requester_email={Uri.EscapeDataString(email)}&page={safePage}&size={safeSize}";
+                if (normalizedStatus is not null)
+                {
+                    requestUrl += $"&status={Uri.EscapeDataString(normalizedStatus)}";
+                }
+
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(GetBackendTimeoutSeconds()));
+
+                var client = _httpClientFactory.CreateClient("JavaCore");
+                using var response = await client.GetAsync(requestUrl, timeoutCts.Token);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning(
+                        "Failed to fetch user escalations for App Home (Status: {StatusCode}).",
+                        (int)response.StatusCode);
+
+                    await TryPublishErrorViewAsync(
+                        userId,
+                        title,
+                        subtitle,
+                        refreshText,
+                        emptyText,
+                        GetLocalized("AppHomeLoadFailed", "Core ledger unavailable. Retry via Refresh."),
+                        normalizedStatus,
+                        safeSize);
+                    return;
+                }
+
+                var pageData = await response.Content.ReadFromJsonAsync<UserEscalationsPage>(timeoutCts.Token);
+                var view = SlackMessageFormatter.BuildAppHomeView(
                     title,
                     subtitle,
                     refreshText,
                     emptyText,
+                    pageData,
                     null,
-                    GetLocalized("EmailNotFound", "Could not identify your email in the system."),
                     normalizedStatus,
                     safeSize);
-                await _slackApiClient.PublishHomeViewAsync(userId, emailErrorView);
-                return;
+
+                await _slackApiClient.PublishHomeViewAsync(userId, view);
             }
-
-            var baseEscalationUrl = SlackInteractionsController.ResolveEscalationApiUrl(_configuration);
-            var requestUrl = $"{baseEscalationUrl}?requester_email={Uri.EscapeDataString(email)}&page={safePage}&size={safeSize}";
-            if (normalizedStatus is not null)
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException)
             {
-                requestUrl += $"&status={Uri.EscapeDataString(normalizedStatus)}";
-            }
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(GetBackendTimeoutSeconds()));
-
-            var client = _httpClientFactory.CreateClient("JavaCore");
-            using var response = await client.GetAsync(requestUrl, timeoutCts.Token);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning(
-                    "Failed to fetch user escalations for App Home (Status: {StatusCode}).",
-                    (int)response.StatusCode);
-
-                var errorView = SlackMessageFormatter.BuildAppHomeView(
+                _logger.LogWarning(ex, "Error while publishing Slack App Home view for user {UserId}.", userId);
+                await TryPublishErrorViewAsync(
+                    userId,
                     title,
                     subtitle,
                     refreshText,
                     emptyText,
-                    null,
                     GetLocalized("AppHomeLoadFailed", "Core ledger unavailable. Retry via Refresh."),
                     normalizedStatus,
                     safeSize);
-                await _slackApiClient.PublishHomeViewAsync(userId, errorView);
-                return;
             }
-
-            var pageData = await response.Content.ReadFromJsonAsync<UserEscalationsPage>(timeoutCts.Token);
-            var view = SlackMessageFormatter.BuildAppHomeView(
-                title,
-                subtitle,
-                refreshText,
-                emptyText,
-                pageData,
-                null,
-                normalizedStatus,
-                safeSize);
-
-            await _slackApiClient.PublishHomeViewAsync(userId, view);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException)
+        catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Error while publishing Slack App Home view for user {UserId}.", userId);
+            _logger.LogError(ex, "Unhandled error while publishing Slack App Home view for user {UserId}.", userId);
+        }
+    }
+
+    private async Task TryPublishErrorViewAsync(
+        string userId,
+        string title,
+        string subtitle,
+        string refreshText,
+        string emptyText,
+        string errorMessage,
+        string? normalizedStatus,
+        int safeSize)
+    {
+        try
+        {
             var errorView = SlackMessageFormatter.BuildAppHomeView(
                 title,
                 subtitle,
                 refreshText,
                 emptyText,
                 null,
-                GetLocalized("AppHomeLoadFailed", "Core ledger unavailable. Retry via Refresh."),
+                errorMessage,
                 normalizedStatus,
                 safeSize);
             await _slackApiClient.PublishHomeViewAsync(userId, errorView);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to publish error Slack App Home view for user {UserId}.", userId);
         }
     }
 

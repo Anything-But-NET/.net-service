@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Copilot.Contracts;
 using Copilot.TeamsBotApi.Consumers;
+using Copilot.TeamsBotApi.Helpers;
 using Copilot.TeamsBotApi.Resources;
 using Copilot.TeamsBotApi.Services;
 using MassTransit;
@@ -211,5 +212,109 @@ public class EscalationStatusChangedConsumerTests
         await consumer.Consume(MockContext(evt));
 
         slackMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Consume_WhenUpdateMessageFails_ThrowsToTriggerRetry()
+    {
+        var slackMock = new Mock<ISlackApiClient>();
+        slackMock.Setup(s => s.UpdateMessageAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object[]?>()))
+            .ReturnsAsync(false);
+
+        var consumer = CreateConsumer(slackMock);
+        var evt = new EscalationStatusChangedEvent
+        {
+            EscalationId = "esc-6",
+            QueryId = "req-6",
+            PreviousStatus = "PENDING",
+            Status = "RESOLVED",
+            ResolutionText = "Answer",
+            RequesterEmail = "user@company.com",
+            Metadata = SlackMetadata(),
+            OccurredAt = "2026-12-01T18:25:00Z"
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => consumer.Consume(MockContext(evt)));
+
+        slackMock.Verify(s => s.PostMessageAsync(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<object[]?>(),
+            It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Consume_WhenThreadReplyFails_ThrowsToTriggerRetry()
+    {
+        var slackMock = new Mock<ISlackApiClient>();
+        slackMock.Setup(s => s.UpdateMessageAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object[]?>()))
+            .ReturnsAsync(true);
+        slackMock.Setup(s => s.PostMessageAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object[]?>(), It.IsAny<string?>()))
+            .ReturnsAsync((string?)null);
+
+        var consumer = CreateConsumer(slackMock);
+        var evt = new EscalationStatusChangedEvent
+        {
+            EscalationId = "esc-7",
+            QueryId = "req-7",
+            PreviousStatus = "PENDING",
+            Status = "RESOLVED",
+            ResolutionText = "Answer",
+            RequesterEmail = "user@company.com",
+            Metadata = SlackMetadata(),
+            OccurredAt = "2026-12-01T18:30:00Z"
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => consumer.Consume(MockContext(evt)));
+    }
+
+    [Fact]
+    public async Task Consume_ResolvedTransition_SanitizesAndTruncatesThreadReply()
+    {
+        string? capturedThreadText = null;
+        var slackMock = new Mock<ISlackApiClient>();
+        slackMock.Setup(s => s.UpdateMessageAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object[]?>()))
+            .ReturnsAsync(true);
+        slackMock.Setup(s => s.PostMessageAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object[]?>(), It.IsAny<string?>()))
+            .Callback<string, string, object[]?, string?>((_, text, _, _) => capturedThreadText = text)
+            .ReturnsAsync("1733076300.000400");
+
+        var consumer = CreateConsumer(slackMock);
+        var maliciousLongResolution = "Alert <!channel> and <!here> <https://evil.example|click> " + new string('a', 4000);
+        var evt = new EscalationStatusChangedEvent
+        {
+            EscalationId = "esc-8",
+            QueryId = "req-8",
+            PreviousStatus = "PENDING",
+            Status = "RESOLVED",
+            ResolutionText = maliciousLongResolution,
+            RequesterEmail = "user@company.com",
+            Metadata = SlackMetadata(),
+            OccurredAt = "2026-12-01T18:35:00Z"
+        };
+
+        await consumer.Consume(MockContext(evt));
+
+        Assert.NotNull(capturedThreadText);
+        Assert.DoesNotContain("<!channel>", capturedThreadText);
+        Assert.DoesNotContain("<!here>", capturedThreadText);
+        Assert.Contains("&lt;!channel&gt;", capturedThreadText);
+        Assert.Contains("&lt;!here&gt;", capturedThreadText);
+        Assert.Contains("¦", capturedThreadText);
+        Assert.True(capturedThreadText!.Length <= SlackMessageFormatter.MaxSlackMessageLength);
+    }
+
+    [Fact]
+    public void BuildEscalationStatusBlocks_ManyShortLines_StaysWithinSlackSection3000CharLimit()
+    {
+        var manyLines = string.Join("\n", Enumerable.Repeat("short line", 300));
+        var blocks = SlackMessageFormatter.BuildEscalationStatusBlocks("esc-9", "RESOLVED", manyLines);
+
+        var json = JsonSerializer.Serialize(blocks);
+        using var doc = JsonDocument.Parse(json);
+        var responseText = doc.RootElement[1].GetProperty("text").GetProperty("text").GetString()!;
+
+        Assert.True(responseText.Length <= 3000, $"Section text length was {responseText.Length}, exceeding Slack's 3000-char limit.");
+        Assert.StartsWith("*Expert response*\n> ", responseText);
     }
 }

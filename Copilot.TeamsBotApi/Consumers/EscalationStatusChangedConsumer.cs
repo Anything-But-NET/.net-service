@@ -46,7 +46,12 @@ public sealed class EscalationStatusChangedConsumer : IConsumer<EscalationStatus
             message.Status,
             message.ResolutionText);
 
-        await _slackApiClient.UpdateMessageAsync(channelId, messageTs, summaryText, blocks);
+        var updated = await _slackApiClient.UpdateMessageAsync(channelId, messageTs, summaryText, blocks);
+        if (!updated)
+        {
+            throw new InvalidOperationException(
+                $"Failed to update Slack escalation status message (escalation_id={message.EscalationId}, channel={channelId}).");
+        }
 
         var isTransitionToTerminalNotification =
             !string.Equals(message.PreviousStatus, message.Status, StringComparison.OrdinalIgnoreCase) &&
@@ -56,7 +61,12 @@ public sealed class EscalationStatusChangedConsumer : IConsumer<EscalationStatus
         if (isTransitionToTerminalNotification)
         {
             var threadText = BuildThreadNotificationText(message);
-            await _slackApiClient.PostMessageAsync(channelId, threadText, threadTs: messageTs);
+            var postedTs = await _slackApiClient.PostMessageAsync(channelId, threadText, threadTs: messageTs);
+            if (string.IsNullOrWhiteSpace(postedTs))
+            {
+                throw new InvalidOperationException(
+                    $"Failed to post Slack escalation thread notification (escalation_id={message.EscalationId}, channel={channelId}).");
+            }
         }
     }
 
@@ -64,16 +74,11 @@ public sealed class EscalationStatusChangedConsumer : IConsumer<EscalationStatus
     {
         if (string.Equals(message.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase))
         {
-            return GetLocalized("EscalationCancelledThread", "This escalation was cancelled.");
+            return GetLocalized("EscalationCancelledThread", "Escalation cancelled.");
         }
 
-        var header = GetLocalized("EscalationResolvedThread", "An expert has responded to your escalation:");
-        if (string.IsNullOrWhiteSpace(message.ResolutionText))
-        {
-            return header;
-        }
-
-        return $"{header}\n\n{message.ResolutionText.Trim()}";
+        var header = GetLocalized("EscalationResolvedThread", "Expert response recorded:");
+        return SlackMessageFormatter.FormatEscalationThreadReply(header, message.ResolutionText);
     }
 
     private string GetLocalized(string key, string fallback)

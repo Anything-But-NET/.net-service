@@ -332,4 +332,108 @@ public class SlackAppHomeTests
         await Task.Delay(50);
         appHomeMock.Verify(s => s.PublishHomeTabAsync("U012AB3CD", 2, 10, "RESOLVED", It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
+
+    [Fact]
+    public void BuildAppHomeView_CollapsesMultilineAndAsterisksAndHandlesBlankQuestions()
+    {
+        var page = new UserEscalationsPage
+        {
+            Page = 0,
+            Size = 5,
+            TotalElements = 2,
+            TotalPages = 1,
+            Items =
+            [
+                new UserEscalationItem
+                {
+                    Id = "esc-m1",
+                    QueryId = "req-m1",
+                    QuestionText = "Line 1 *important*\nLine 2\r\nLine 3",
+                    Status = "PENDING",
+                    CreatedAt = "2026-12-01T18:00:00Z",
+                    UpdatedAt = "2026-12-01T18:00:00Z"
+                },
+                new UserEscalationItem
+                {
+                    Id = "esc-m2",
+                    QueryId = "req-m2",
+                    QuestionText = "   ",
+                    Status = "IN_PROGRESS",
+                    CreatedAt = "2026-12-01T17:00:00Z",
+                    UpdatedAt = "2026-12-01T17:00:00Z"
+                }
+            ]
+        };
+
+        var view = SlackMessageFormatter.BuildAppHomeView("Escalation Ledger", "Sub", "Refresh", "Empty", page);
+        var json = JsonSerializer.Serialize(view);
+        using var doc = JsonDocument.Parse(json);
+        var blocks = doc.RootElement.GetProperty("blocks");
+
+        // Header(0), Context(1), Toolbar(2), Divider(3), Card1(4), Divider(5), Card2(6)
+        var card1Text = blocks[4].GetProperty("text").GetProperty("text").GetString()!;
+        Assert.Contains("*Line 1 ∗important∗ Line 2 Line 3*", card1Text);
+
+        var card2Text = blocks[6].GetProperty("text").GetProperty("text").GetString()!;
+        Assert.Contains("_(No question text)_", card2Text);
+        Assert.DoesNotContain("**", card2Text);
+    }
+
+    [Fact]
+    public async Task SlackAppHomeService_NormalizesInvalidSizeAndStatusBeforeRequestingCore()
+    {
+        var requestedUrls = new ConcurrentQueue<string>();
+        var handlerMock = new Mock<HttpMessageHandler>();
+        handlerMock
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync((HttpRequestMessage req, CancellationToken _) =>
+            {
+                requestedUrls.Enqueue(req.RequestUri!.ToString());
+                return Json(JsonSerializer.Serialize(new UserEscalationsPage { Page = 0, Size = 5, TotalElements = 0, TotalPages = 0 }));
+            });
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        factoryMock.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handlerMock.Object));
+
+        var slackMock = new Mock<ISlackApiClient>();
+        slackMock.Setup(s => s.GetUserEmailAsync("U012")).ReturnsAsync("user@company.com");
+        slackMock.Setup(s => s.PublishHomeViewAsync("U012", It.IsAny<object>())).ReturnsAsync(true);
+
+        var service = new SlackAppHomeService(
+            slackMock.Object,
+            factoryMock.Object,
+            CreateConfig(),
+            CreateLocalizer(),
+            NullLogger<SlackAppHomeService>.Instance);
+
+        await service.PublishHomeTabAsync("U012", page: -3, size: 77, status: "BOGUS_STATUS");
+
+        var url = Assert.Single(requestedUrls);
+        Assert.Equal("http://java-service:8080/api/v1/chat/escalations?requester_email=user%40company.com&page=0&size=5", url);
+    }
+
+    [Fact]
+    public async Task SlackAppHomeService_SwallowsUnexpectedAndFallbackExceptionsWithoutThrowing()
+    {
+        var slackMock = new Mock<ISlackApiClient>();
+        slackMock.Setup(s => s.GetUserEmailAsync("U012"))
+            .ThrowsAsync(new InvalidOperationException("Unexpected failure"));
+        slackMock.Setup(s => s.PublishHomeViewAsync("U012", It.IsAny<object>()))
+            .ThrowsAsync(new InvalidOperationException("Fallback failure"));
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        var service = new SlackAppHomeService(
+            slackMock.Object,
+            factoryMock.Object,
+            CreateConfig(),
+            CreateLocalizer(),
+            NullLogger<SlackAppHomeService>.Instance);
+
+        var ex = await Record.ExceptionAsync(() => service.PublishHomeTabAsync("U012"));
+        Assert.Null(ex);
+    }
 }
