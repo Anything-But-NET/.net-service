@@ -253,7 +253,14 @@ public class SlackEscalationConfirmationTests
 
         var escalationCall = Assert.Single(requests, r => r.Url.Contains("/api/v1/chat/escalations"));
         Assert.Equal(TestQueryId, escalationCall.CorrelationId);
-        Assert.Equal($"{{\"query_id\":\"{TestQueryId}\"}}", escalationCall.Body);
+        using (var escDoc = JsonDocument.Parse(escalationCall.Body))
+        {
+            Assert.Equal(TestQueryId, escDoc.RootElement.GetProperty("query_id").GetString());
+            var meta = escDoc.RootElement.GetProperty("metadata");
+            Assert.Equal("C123", meta.GetProperty("channel_id").GetString());
+            Assert.Equal(PlaceholderTs, meta.GetProperty("message_ts").GetString());
+            Assert.Equal("U123", meta.GetProperty("slack_user_id").GetString());
+        }
 
         var confirmedUpdate = Assert.Single(requests, r => r.Url.Contains("chat.update") && r.Body.Contains(TestEscalationId));
         Assert.Contains("\"blocks\":[]", confirmedUpdate.Body);
@@ -397,7 +404,12 @@ public class SlackEscalationConfirmationTests
 
         var escalationCalls = requests.Where(r => r.Url.Contains("/api/v1/chat/escalations")).ToList();
         Assert.Equal(2, escalationCalls.Count);
-        Assert.All(escalationCalls, c => Assert.Equal($"{{\"query_id\":\"{TestQueryId}\"}}", c.Body));
+        Assert.All(escalationCalls, c =>
+        {
+            using var escDoc = JsonDocument.Parse(c.Body);
+            Assert.Equal(TestQueryId, escDoc.RootElement.GetProperty("query_id").GetString());
+            Assert.Equal("C123", escDoc.RootElement.GetProperty("metadata").GetProperty("channel_id").GetString());
+        });
     }
 
     [Fact]
@@ -448,7 +460,15 @@ public class SlackEscalationConfirmationTests
             "EscalationConfirmed",
             "EscalationDeclined",
             "EscalationExpired",
-            "EscalationSubmitFailed"
+            "EscalationSubmitFailed",
+            "EscalationStatusUpdated",
+            "EscalationResolvedThread",
+            "EscalationCancelledThread",
+            "AppHomeTitle",
+            "AppHomeSubtitle",
+            "AppHomeRefreshButton",
+            "AppHomeEmpty",
+            "AppHomeLoadFailed"
         };
 
         foreach (var key in requiredKeys)
@@ -460,5 +480,37 @@ public class SlackEscalationConfirmationTests
 
         Assert.Contains(localizer["EscalationConfirmButton"].Value, localizer["EscalationOfferPrompt"].Value);
         Assert.Contains(TestEscalationId, string.Format(localizer["EscalationConfirmed"].Value, TestEscalationId));
+    }
+
+    [Fact]
+    public async Task ConfirmEscalation_IncludesSlackMetadataInBackendPayload()
+    {
+        var (_, interactionsController, _, requests) = CreateControllers();
+        var actionValue = BuildActionToken(TestQueryId, "U123", "C123");
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            type = "block_actions",
+            user = new { id = "U123" },
+            channel = new { id = "C123" },
+            message = new { ts = PlaceholderTs },
+            actions = new[]
+            {
+                new { action_id = SlackMessageFormatter.EscalationConfirmActionId, value = actionValue }
+            }
+        });
+
+        var result = interactionsController.ReceiveInteraction(payload);
+        Assert.IsType<OkResult>(result);
+
+        await WaitUntilAsync(() => requests.Any(r => r.Url.Contains("/api/v1/chat/escalations")));
+
+        var escalationCall = requests.Single(r => r.Url.Contains("/api/v1/chat/escalations"));
+        using var doc = JsonDocument.Parse(escalationCall.Body);
+        Assert.Equal(TestQueryId, doc.RootElement.GetProperty("query_id").GetString());
+        var meta = doc.RootElement.GetProperty("metadata");
+        Assert.Equal("C123", meta.GetProperty("channel_id").GetString());
+        Assert.Equal(PlaceholderTs, meta.GetProperty("message_ts").GetString());
+        Assert.Equal("U123", meta.GetProperty("slack_user_id").GetString());
     }
 }

@@ -6,10 +6,11 @@ namespace Copilot.TeamsBotApi.Services;
 
 public interface ISlackApiClient
 {
-    Task<string?> PostMessageAsync(string channel, string text, object[]? blocks = null);
+    Task<string?> PostMessageAsync(string channel, string text, object[]? blocks = null, string? threadTs = null);
     Task<bool> UpdateMessageAsync(string channel, string ts, string text, object[]? blocks = null);
     Task DeliverReplyAsync(string channel, string? ts, string text, object[]? blocks = null);
     Task<string?> GetUserEmailAsync(string userId);
+    Task<bool> PublishHomeViewAsync(string userId, object view);
 }
 
 public sealed class SlackApiClient : ISlackApiClient
@@ -46,11 +47,15 @@ public sealed class SlackApiClient : ISlackApiClient
         await PostMessageAsync(channel, text, blocks);
     }
 
-    public async Task<string?> PostMessageAsync(string channel, string text, object[]? blocks = null)
+    public async Task<string?> PostMessageAsync(string channel, string text, object[]? blocks = null, string? threadTs = null)
     {
-        object payload = blocks is { Length: > 0 }
-            ? new { channel, text, blocks }
-            : new { channel, text };
+        object payload = (blocks is { Length: > 0 }, !string.IsNullOrWhiteSpace(threadTs)) switch
+        {
+            (true, true) => new { channel, text, blocks, thread_ts = threadTs },
+            (true, false) => new { channel, text, blocks },
+            (false, true) => new { channel, text, thread_ts = threadTs },
+            (false, false) => new { channel, text }
+        };
 
         var result = await CallSlackApiAsync("chat.postMessage", payload);
         if (result is { } content && content.TryGetProperty("ts", out var ts))
@@ -68,6 +73,11 @@ public sealed class SlackApiClient : ISlackApiClient
             : new { channel, ts, text };
 
         return await CallSlackApiAsync("chat.update", payload) is not null;
+    }
+
+    public async Task<bool> PublishHomeViewAsync(string userId, object view)
+    {
+        return await CallSlackApiAsync("views.publish", new { user_id = userId, view }) is not null;
     }
 
     public async Task<string?> GetUserEmailAsync(string userId)

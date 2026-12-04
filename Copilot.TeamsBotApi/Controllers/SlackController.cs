@@ -4,6 +4,7 @@ using Copilot.TeamsBotApi.Resources;
 using Copilot.TeamsBotApi.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -21,19 +22,22 @@ namespace Copilot.TeamsBotApi.Controllers
         private readonly IConfiguration _configuration;
         private readonly IStringLocalizer<BotMessages> _localizer;
         private readonly ISlackApiClient _slackApiClient;
+        private readonly ISlackAppHomeService _appHomeService;
 
         public SlackController(
             ILogger<SlackController> logger,
             IHttpClientFactory httpClientFactory,
             IConfiguration configuration,
             IStringLocalizer<BotMessages> localizer,
-            ISlackApiClient? slackApiClient = null)
+            ISlackApiClient? slackApiClient = null,
+            ISlackAppHomeService? appHomeService = null)
         {
             _logger = logger;
             _httpClientFactory = httpClientFactory;
             _configuration = configuration;
             _localizer = localizer;
             _slackApiClient = slackApiClient ?? new SlackApiClient(httpClientFactory, configuration, logger);
+            _appHomeService = appHomeService ?? new SlackAppHomeService(_slackApiClient, httpClientFactory, configuration, localizer, NullLogger<SlackAppHomeService>.Instance);
         }
 
         [HttpPost]
@@ -54,6 +58,19 @@ namespace Copilot.TeamsBotApi.Controllers
             }
 
             var eventType = eventObj.TryGetProperty("type", out var et) ? et.GetString() : null;
+
+            if (string.Equals(eventType, "app_home_opened", StringComparison.Ordinal))
+            {
+                var tab = eventObj.TryGetProperty("tab", out var tabProp) ? tabProp.GetString() : null;
+                var homeUserId = eventObj.TryGetProperty("user", out var homeUserProp) ? homeUserProp.GetString() : null;
+
+                if (string.Equals(tab, "home", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(homeUserId))
+                {
+                    _ = _appHomeService.PublishHomeTabAsync(homeUserId);
+                }
+
+                return Ok();
+            }
 
             if (eventType != "app_mention" && eventType != "message")
             {

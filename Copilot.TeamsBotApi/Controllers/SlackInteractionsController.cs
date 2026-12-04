@@ -6,6 +6,7 @@ using Copilot.TeamsBotApi.Resources;
 using Copilot.TeamsBotApi.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Copilot.TeamsBotApi.Controllers;
 
@@ -21,19 +22,22 @@ public class SlackInteractionsController : ControllerBase
     private readonly IConfiguration _configuration;
     private readonly IStringLocalizer<BotMessages> _localizer;
     private readonly ISlackApiClient _slackApiClient;
+    private readonly ISlackAppHomeService _appHomeService;
 
     public SlackInteractionsController(
         ILogger<SlackInteractionsController> logger,
         IHttpClientFactory httpClientFactory,
         IConfiguration configuration,
         IStringLocalizer<BotMessages> localizer,
-        ISlackApiClient? slackApiClient = null)
+        ISlackApiClient? slackApiClient = null,
+        ISlackAppHomeService? appHomeService = null)
     {
         _logger = logger;
         _httpClientFactory = httpClientFactory;
         _configuration = configuration;
         _localizer = localizer;
         _slackApiClient = slackApiClient ?? new SlackApiClient(httpClientFactory, configuration, logger);
+        _appHomeService = appHomeService ?? new SlackAppHomeService(_slackApiClient, httpClientFactory, configuration, localizer, NullLogger<SlackAppHomeService>.Instance);
     }
 
     [HttpPost]
@@ -74,6 +78,31 @@ public class SlackInteractionsController : ControllerBase
             var firstAction = actionsProp[0];
             var actionId = firstAction.TryGetProperty("action_id", out var actionIdProp) ? actionIdProp.GetString() : null;
             var actionValue = firstAction.TryGetProperty("value", out var valueProp) ? valueProp.GetString() : null;
+            var selectedOptionValue = firstAction.TryGetProperty("selected_option", out var selectedOpt) &&
+                                      selectedOpt.TryGetProperty("value", out var selectedValProp)
+                ? selectedValProp.GetString()
+                : null;
+
+            var userId = root.TryGetProperty("user", out var userProp) && userProp.TryGetProperty("id", out var userIdProp)
+                ? userIdProp.GetString()
+                : null;
+
+            if (actionId == SlackMessageFormatter.AppHomeRefreshActionId ||
+                actionId == SlackMessageFormatter.AppHomePrevPageActionId ||
+                actionId == SlackMessageFormatter.AppHomeNextPageActionId ||
+                actionId == SlackMessageFormatter.AppHomeStatusFilterActionId ||
+                actionId == SlackMessageFormatter.AppHomePageSizeActionId)
+            {
+                if (string.IsNullOrWhiteSpace(userId))
+                {
+                    return BadRequest(new { error = "Missing required user field." });
+                }
+
+                var rawState = selectedOptionValue ?? actionValue;
+                var (targetPage, targetSize, targetStatus) = SlackMessageFormatter.DecodeHomeState(rawState);
+                _ = _appHomeService.PublishHomeTabAsync(userId, targetPage, targetSize, targetStatus);
+                return Ok();
+            }
 
             if (actionId != SlackMessageFormatter.EscalationConfirmActionId &&
                 actionId != SlackMessageFormatter.EscalationDeclineActionId)
@@ -81,9 +110,6 @@ public class SlackInteractionsController : ControllerBase
                 return Ok();
             }
 
-            var userId = root.TryGetProperty("user", out var userProp) && userProp.TryGetProperty("id", out var userIdProp)
-                ? userIdProp.GetString()
-                : null;
             var channelId = root.TryGetProperty("channel", out var channelProp) && channelProp.TryGetProperty("id", out var channelIdProp)
                 ? channelIdProp.GetString()
                 : null;
@@ -143,9 +169,20 @@ public class SlackInteractionsController : ControllerBase
                 var timeoutSeconds = GetBackendTimeoutSeconds();
                 timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
 
+                var metadata = new Dictionary<string, object?>
+                {
+                    ["channel_id"] = channelId,
+                    ["slack_user_id"] = actionContext.SlackUserId
+                };
+                if (!string.IsNullOrWhiteSpace(messageTs))
+                {
+                    metadata["message_ts"] = messageTs;
+                }
+
                 var escalationRequest = new CreateEscalationRequest
                 {
-                    QueryId = actionContext.QueryId
+                    QueryId = actionContext.QueryId,
+                    Metadata = metadata
                 };
 
                 var apiUrl = ResolveEscalationApiUrl(_configuration);

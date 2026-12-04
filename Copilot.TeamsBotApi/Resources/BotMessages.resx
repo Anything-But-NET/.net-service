@@ -141,4 +141,28 @@
 	<data name="EscalationSubmitFailed" xml:space="preserve">
 		<value>Sorry, I could not record your escalation request right now. Please try again later.</value>
 	</data>
+	<data name="EscalationStatusUpdated" xml:space="preserve">
+		<value>Escalation {0} — {1}</value>
+	</data>
+	<data name="EscalationResolvedThread" xml:space="preserve">
+		<value>Expert response recorded:</value>
+	</data>
+	<data name="EscalationCancelledThread" xml:space="preserve">
+		<value>Escalation cancelled.</value>
+	</data>
+	<data name="AppHomeTitle" xml:space="preserve">
+		<value>Escalation Ledger</value>
+	</data>
+	<data name="AppHomeSubtitle" xml:space="preserve">
+		<value>Traceable record of questions routed to human review.</value>
+	</data>
+	<data name="AppHomeRefreshButton" xml:space="preserve">
+		<value>Refresh</value>
+	</data>
+	<data name="AppHomeEmpty" xml:space="preserve">
+		<value>No escalations match the current filter.</value>
+	</data>
+	<data name="AppHomeLoadFailed" xml:space="preserve">
+		<value>Core ledger unavailable. Retry via Refresh.</value>
+	</data>
 </root>
