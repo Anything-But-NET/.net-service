@@ -192,8 +192,17 @@ public class EscalationConfirmationGateRegressionTests
         Assert.Equal(Endpoint, call.Path);
         Assert.Equal(QueryId, call.CorrelationId);
         using var document = JsonDocument.Parse(call.Body);
-        Assert.Single(document.RootElement.EnumerateObject());
-        Assert.Equal(QueryId, document.RootElement.GetProperty("query_id").GetString());
+        var root = document.RootElement;
+        Assert.Equal(new[] { "metadata", "query_id" },
+            root.EnumerateObject().Select(p => p.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+        Assert.Equal(QueryId, root.GetProperty("query_id").GetString());
+
+        var metadata = root.GetProperty("metadata");
+        Assert.Equal(new[] { "channel_id", "message_ts", "slack_user_id" },
+            metadata.EnumerateObject().Select(p => p.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+        Assert.Equal(ChannelId, metadata.GetProperty("channel_id").GetString());
+        Assert.Equal(UserId, metadata.GetProperty("slack_user_id").GetString());
+        Assert.Equal(MessageTs, metadata.GetProperty("message_ts").GetString());
     }
 
     private static HttpResponseMessage Json(string body, HttpStatusCode status = HttpStatusCode.OK) =>
@@ -249,8 +258,7 @@ public class EscalationConfirmationGateRegressionTests
         public ConcurrentQueue<Reply> Replies { get; } = new();
         private readonly SemaphoreSlim _changed = new(0);
 
-        public Task<string?> PostMessageAsync(string channel, string text, object[]? blocks = null) => Task.FromResult<string?>(MessageTs);
-        public Task<string?> PostMessageAsync(string channel, string text, object[]? blocks, string? threadTs) => Task.FromResult<string?>(MessageTs);
+        public Task<string?> PostMessageAsync(string channel, string text, object[]? blocks = null, string? threadTs = null) => Task.FromResult<string?>(MessageTs);
         public Task<bool> UpdateMessageAsync(string channel, string ts, string text, object[]? blocks = null) => Task.FromResult(true);
         public Task<string?> GetUserEmailAsync(string userId) => Task.FromResult<string?>("employee@example.com");
         public Task<bool> PublishHomeViewAsync(string userId, object view) => Task.FromResult(true);
