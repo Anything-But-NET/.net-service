@@ -25,10 +25,11 @@ jobs:
       run: dotnet build --no-restore
 
     - name: Test
+      id: test
       run: dotnet test --no-build --verbosity normal --logger "trx"
 
     - name: Upload test results
-      if: always()
+      if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
       uses: actions/upload-artifact@v4
       with:
         name: dotnet-test-results

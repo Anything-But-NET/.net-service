@@ -48,7 +48,7 @@ public class EscalationConfirmationGateRegressionTests
         await f.OfferAsync();
         f.Click(SlackMessageFormatter.EscalationDeclineActionId);
         await f.Slack.WaitForAsync("EscalationDeclined");
-        Assert.Empty(Assert.Single(f.Slack.Replies.Where(r => r.Text == "EscalationDeclined")).Blocks!);
+        Assert.Empty(Assert.Single(f.Slack.Replies, r => r.Text == "EscalationDeclined").Blocks!);
         Assert.Empty(f.Backend.Calls);
         Assert.Empty(f.Backend.Records);
     }
@@ -160,7 +160,7 @@ public class EscalationConfirmationGateRegressionTests
         await f.Slack.WaitForAsync("EscalationExpired");
         AssertCall(Assert.Single(f.Backend.Calls));
         Assert.Empty(f.Backend.Records);
-        Assert.Empty(Assert.Single(f.Slack.Replies.Where(r => r.Text == "EscalationExpired")).Blocks!);
+        Assert.Empty(Assert.Single(f.Slack.Replies, r => r.Text == "EscalationExpired").Blocks!);
     }
 
     [Fact]
@@ -169,6 +169,7 @@ public class EscalationConfirmationGateRegressionTests
         using var f = new Fixture();
         await f.OfferAsync();
         f.Click("unrelated_action", f.ButtonValue(SlackMessageFormatter.EscalationConfirmActionId));
+        Assert.Equal("EscalationOfferPrompt", Assert.Single(f.Slack.Replies).Text);
         Assert.Empty(f.Backend.Calls);
         Assert.Empty(f.Backend.Records);
     }
@@ -191,6 +192,7 @@ public class EscalationConfirmationGateRegressionTests
         Assert.Equal(Endpoint, call.Path);
         Assert.Equal(QueryId, call.CorrelationId);
         using var document = JsonDocument.Parse(call.Body);
+        Assert.Single(document.RootElement.EnumerateObject());
         Assert.Equal(QueryId, document.RootElement.GetProperty("query_id").GetString());
     }
 
@@ -312,7 +314,7 @@ public class EscalationConfirmationGateRegressionTests
 
         public string ButtonValue(string actionId, string replyText = "EscalationOfferPrompt")
         {
-            var reply = Assert.Single(Slack.Replies.Where(r => r.Text == replyText));
+            var reply = Assert.Single(Slack.Replies, r => r.Text == replyText);
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(reply.Blocks));
             return doc.RootElement.EnumerateArray()
                 .Where(b => b.GetProperty("type").GetString() == "actions")
