@@ -250,8 +250,10 @@ public class EscalationConfirmationGateRegressionTests
         private readonly SemaphoreSlim _changed = new(0);
 
         public Task<string?> PostMessageAsync(string channel, string text, object[]? blocks = null) => Task.FromResult<string?>(MessageTs);
+        public Task<string?> PostMessageAsync(string channel, string text, object[]? blocks, string? threadTs) => Task.FromResult<string?>(MessageTs);
         public Task<bool> UpdateMessageAsync(string channel, string ts, string text, object[]? blocks = null) => Task.FromResult(true);
         public Task<string?> GetUserEmailAsync(string userId) => Task.FromResult<string?>("employee@example.com");
+        public Task<bool> PublishHomeViewAsync(string userId, object view) => Task.FromResult(true);
         public Task DeliverReplyAsync(string channel, string? ts, string text, object[]? blocks = null)
         {
             Replies.Enqueue(new Reply(text, blocks));
